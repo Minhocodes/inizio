@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Google Organic Search Scraper</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f1f3f4;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 48px 16px;
+    }
+
+    h1 {
+      font-size: 1.6rem;
+      color: #202124;
+      margin-bottom: 32px;
+      letter-spacing: -0.5px;
+    }
+
+    .search-box {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+      max-width: 640px;
+      margin-bottom: 24px;
+    }
+
+    #query {
+      flex: 1;
+      padding: 12px 18px;
+      border: 1px solid #dadce0;
+      border-radius: 24px;
+      font-size: 1rem;
+      outline: none;
+      transition: box-shadow 0.2s;
+      background: #fff;
+    }
+
+    #query:focus {
+      box-shadow: 0 1px 6px rgba(32,33,36,.28);
+      border-color: transparent;
+    }
+
+    button {
+      padding: 12px 22px;
+      border: none;
+      border-radius: 24px;
+      font-size: 0.95rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    #searchBtn {
+      background: #1a73e8;
+      color: #fff;
+    }
+
+    #searchBtn:hover { background: #1765cc; }
+    #searchBtn:disabled { background: #9ab4e4; cursor: not-allowed; }
+
+    #status {
+      font-size: 0.9rem;
+      color: #5f6368;
+      min-height: 20px;
+      margin-bottom: 16px;
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+
+    .dl-btn {
+      background: #fff;
+      color: #1a73e8;
+      border: 1px solid #dadce0;
+      font-size: 0.85rem;
+      padding: 8px 16px;
+    }
+
+    .dl-btn:hover { background: #e8f0fe; }
+
+    #results {
+      width: 100%;
+      max-width: 640px;
+    }
+
+    .result-card {
+      background: #fff;
+      border-radius: 8px;
+      padding: 16px 20px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.12);
+    }
+
+    .result-card .position {
+      font-size: 0.75rem;
+      color: #9aa0a6;
+      margin-bottom: 4px;
+    }
+
+    .result-card .url {
+      font-size: 0.8rem;
+      color: #1e8e3e;
+      margin-bottom: 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .result-card a {
+      color: #1a0dab;
+      font-size: 1.05rem;
+      font-weight: 500;
+      text-decoration: none;
+    }
+
+    .result-card a:hover { text-decoration: underline; }
+
+    .result-card .snippet {
+      font-size: 0.88rem;
+      color: #4d5156;
+      margin-top: 6px;
+      line-height: 1.5;
+    }
+
+    .hidden { display: none; }
+
+    .spinner {
+      width: 20px; height: 20px;
+      border: 2px solid #dadce0;
+      border-top-color: #1a73e8;
+      border-radius: 50%;
+      animation: spin .6s linear infinite;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .error-msg {
+      color: #c5221f;
+      font-size: 0.9rem;
+      padding: 12px;
+      background: #fce8e6;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Google Organic Search Scraper</h1>
+  <div id="modeBadge" style="font-size:.8rem;color:#5f6368;margin-bottom:16px;"></div>
+
+  <div class="search-box">
+    <input id="query" type="text" placeholder="Enter keyword or phrase…" autocomplete="off" />
+    <button id="searchBtn" onclick="search()">Search</button>
+  </div>
+
+  <div id="status"></div>
+
+  <div id="downloadActions" class="actions hidden">
+    <button class="dl-btn" onclick="download('json')">Download JSON</button>
+    <button class="dl-btn" onclick="download('csv')">Download CSV</button>
+    <button class="dl-btn" onclick="download('xml')">Download XML</button>
+  </div>
+
+  <div id="results"></div>
+
+  <script>
+    let lastResults = [];
+    let lastQuery = '';
+
+    // Show backend mode on load
+    fetch('/api/mode').then(r => r.json()).then(d => {
+      const badge = document.getElementById('modeBadge');
+      badge.textContent = d.mode === 'api'
+        ? 'Mode: Google Custom Search API'
+        : 'Mode: Puppeteer browser scraper (set GOOGLE_API_KEY + GOOGLE_CX in .env for the API mode)';
+    });
+
+    document.getElementById('query').addEventListener('keydown', e => {
+      if (e.key === 'Enter') search();
+    });
+
+    async function search() {
+      const query = document.getElementById('query').value.trim();
+      if (!query) return;
+
+      lastQuery = query;
+      lastResults = [];
+
+      const btn = document.getElementById('searchBtn');
+      const status = document.getElementById('status');
+      const resultsEl = document.getElementById('results');
+      const dlActions = document.getElementById('downloadActions');
+
+      btn.disabled = true;
+      status.innerHTML = '<span class="spinner"></span>Searching…';
+      resultsEl.innerHTML = '';
+      dlActions.classList.add('hidden');
+
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+        const data = await res.json();
+
+        if (!res.ok) throw new Error(data.error || 'Unknown error');
+
+        lastResults = data.results;
+        status.textContent = `${data.count} organic result${data.count !== 1 ? 's' : ''} for "${data.query}"`;
+
+        if (data.count === 0) {
+          resultsEl.innerHTML = '<p style="color:#5f6368">No organic results found. Google may have blocked the request or the query returned no results.</p>';
+        } else {
+          resultsEl.innerHTML = data.results.map((r, i) => `
+            <div class="result-card">
+              <div class="position">#${i + 1}</div>
+              <div class="url">${escHtml(r.url)}</div>
+              <a href="${escHtml(r.url)}" target="_blank" rel="noopener">${escHtml(r.title)}</a>
+              <div class="snippet">${escHtml(r.snippet)}</div>
+            </div>
+          `).join('');
+          dlActions.classList.remove('hidden');
+        }
+      } catch (err) {
+        status.textContent = '';
+        resultsEl.innerHTML = `<div class="error-msg">${escHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function escHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function download(format) {
+      let content, mime, ext;
+
+      if (format === 'json') {
+        content = JSON.stringify({ query: lastQuery, results: lastResults }, null, 2);
+        mime = 'application/json';
+        ext = 'json';
+      } else if (format === 'csv') {
+        const header = 'position,title,url,snippet';
+        const rows = lastResults.map((r, i) =>
+          [i + 1, csvEsc(r.title), csvEsc(r.url), csvEsc(r.snippet)].join(',')
+        );
+        content = [header, ...rows].join('\r\n');
+        mime = 'text/csv';
+        ext = 'csv';
+      } else if (format === 'xml') {
+        const items = lastResults.map((r, i) => `
+  <result position="${i + 1}">
+    <title>${xmlEsc(r.title)}</title>
+    <url>${xmlEsc(r.url)}</url>
+    <snippet>${xmlEsc(r.snippet)}</snippet>
+  </result>`).join('');
+        content = `<?xml version="1.0" encoding="UTF-8"?>\n<search query="${xmlEsc(lastQuery)}">${items}\n</search>`;
+        mime = 'application/xml';
+        ext = 'xml';
+      }
+
+      const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `results_${lastQuery.replace(/\s+/g, '_').slice(0, 40)}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    function csvEsc(val) {
+      const s = String(val).replace(/"/g, '""');
+      return `"${s}"`;
+    }
+
+    function xmlEsc(val) {
+      return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+  </script>
+
+</body>
+</html>
